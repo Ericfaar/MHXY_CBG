@@ -8,7 +8,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from app.config import settings
 from app.database import init_db, async_session
-from app.api import items, bargains, lotteries, stats, ws, logs, config, export, transactions
+from app.api import items, bargains, lotteries, stats, ws, logs, config, export, transactions, accounts
 from app.decision_engine import TaskScheduler
 
 
@@ -88,6 +88,7 @@ app.include_router(logs.router)
 app.include_router(config.router)
 app.include_router(export.router)
 app.include_router(transactions.router)
+app.include_router(accounts.router)
 
 
 @app.get("/")

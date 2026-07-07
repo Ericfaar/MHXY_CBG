@@ -143,6 +143,22 @@ class SystemLog(Base):
     created_at = Column(DateTime, default=datetime.utcnow, comment="创建时间")
 
 
+class CBGAccount(Base):
+    """藏宝阁账号管理"""
+    __tablename__ = "cbg_accounts"
+
+    id = Column(Integer, primary_key=True)
+    name = Column(String(64), nullable=False, comment="账号名称/标签")
+    cookie = Column(Text, nullable=False, comment="CBG Cookie")
+    is_active = Column(Boolean, default=True, comment="是否启用")
+    status = Column(String(16), default="unknown", comment="状态: active/expired/disabled")
+    last_checked_at = Column(DateTime, nullable=True, comment="最后验证时间")
+    last_error = Column(Text, nullable=True, comment="最后错误信息")
+    usage_count = Column(Integer, default=0, comment="使用次数")
+    created_at = Column(DateTime, default=datetime.utcnow, comment="创建时间")
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, comment="更新时间")
+
+
 class CollectionTask(Base):
     """采集任务记录"""
     __tablename__ = "collection_tasks"

@@ -13,7 +13,6 @@ router = APIRouter(prefix="/api/config", tags=["配置管理"])
 class ConfigResponse(BaseModel):
     """系统配置项"""
     # 采集配置
-    cbg_cookie: str = ""
     cbg_use_real_api: bool = True
     collect_interval_minutes: int
     concurrent_servers: int
@@ -45,7 +44,6 @@ class ConfigResponse(BaseModel):
 
 class ConfigUpdateRequest(BaseModel):
     """可更新的配置项"""
-    cbg_cookie: Optional[str] = None
     cbg_use_real_api: Optional[bool] = None
     collect_interval_minutes: Optional[int] = None
     concurrent_servers: Optional[int] = None
@@ -74,7 +72,6 @@ class ConfigUpdateRequest(BaseModel):
 async def get_config():
     """获取当前系统配置"""
     return ConfigResponse(
-        cbg_cookie="***" if settings.cbg_cookie else "",
         cbg_use_real_api=settings.cbg_use_real_api,
         collect_interval_minutes=settings.collect_interval_minutes,
         concurrent_servers=settings.concurrent_servers,
@@ -125,20 +122,20 @@ async def get_rarity_scores():
 
 class AuthConfigRequest(BaseModel):
     """CBG认证配置"""
-    cookie: str
 
-@router.post("/auth")
-async def set_cbg_auth(req: AuthConfigRequest):
-    """设置CBG Cookie"""
-    settings.cbg_cookie = req.cookie
-    return {"message": "CBG Cookie已设置", "length": len(req.cookie)}
 
 @router.get("/auth")
-async def get_cbg_auth_status():
-    """获取CBG认证状态"""
-    has_cookie = bool(settings.cbg_cookie)
+async def get_cbg_auth_summary():
+    """获取CBG认证状态摘要（详细管理请使用 /api/accounts/）"""
     return {
-        "has_cookie": has_cookie,
-        "use_real_api": settings.cbg_use_real_api,
-        "cookie_length": len(settings.cbg_cookie) if has_cookie else 0,
+        "message": "账号管理已升级为多账号模式，请使用 /api/accounts/ 端点",
+        "accounts_api": "/api/accounts/",
+        "endpoints": {
+            "list": "GET /api/accounts/",
+            "create": "POST /api/accounts/",
+            "update": "PUT /api/accounts/{id}",
+            "delete": "DELETE /api/accounts/{id}",
+            "verify": "POST /api/accounts/{id}/verify",
+            "batch_verify": "POST /api/accounts/batch-verify",
+        },
     }

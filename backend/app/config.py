@@ -16,8 +16,7 @@ class Settings(BaseSettings):
 
     # 藏宝阁采集配置
     cbg_base_url: str = "https://cbg-xyq.res.netease.com"
-    cbg_cookie: str = ""  # CBG登录Cookie，从浏览器获取
-    cbg_use_real_api: bool = True  # 是否使用真实API（需要Cookie）
+    cbg_use_real_api: bool = True  # 是否使用真实API（需在账号管理中配置Cookie）
     collect_interval_minutes: int = 5
     concurrent_servers: int = 10
     request_timeout: int = 30

@@ -1,22 +1,22 @@
 """
 藏宝阁真实数据采集器 - 对接 xyq.cbg.163.com 真实API
-通过 recommend.py 接口获取数据（需Cookie认证），失败降级为模拟数据
+通过 recommend.py 接口获取数据，支持多账号Cookie轮换，失败降级为模拟数据
 """
 import asyncio
 import hashlib
 import json
+import random
 import re
 import time
 from datetime import datetime, timedelta
 from typing import List, Optional, Dict, Any
-from urllib.parse import urlencode
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import select, update as sql_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.models import Item, ItemCategory, CollectionTask, SystemLog
+from app.models import Item, ItemCategory, CBGAccount, CollectionTask, SystemLog
 from app.exceptions import DataCollectionError, RateLimitError, ParseError
 
 
@@ -43,12 +43,90 @@ DEFAULT_HEADERS = {
 }
 
 
+class AccountRotator:
+    """多账号Cookie轮换器
+
+    从数据库加载活跃账号，随机分配Cookie给每个请求，
+    自动处理Cookie过期并标记失效账号。
+    """
+
+    def __init__(self):
+        self._accounts: List[Dict[str, Any]] = []
+        self._lock = asyncio.Lock()
+        self._dead: set = set()  # 已失效的账号ID，本轮不再使用
+
+    async def load(self, session_factory) -> int:
+        """从数据库加载所有活跃的有效账号"""
+        async with session_factory() as db:
+            stmt = select(CBGAccount).where(
+                CBGAccount.is_active == True,
+                CBGAccount.status == "active",
+            )
+            result = await db.execute(stmt)
+            accounts = result.scalars().all()
+
+            self._accounts = [
+                {"id": a.id, "name": a.name, "cookie": a.cookie}
+                for a in accounts
+            ]
+            self._dead.clear()
+            return len(self._accounts)
+
+    def pick(self) -> Optional[Dict[str, Any]]:
+        """随机选取一个可用账号"""
+        alive = [a for a in self._accounts if a["id"] not in self._dead]
+        if not alive:
+            return None
+        return random.choice(alive)
+
+    def mark_dead(self, account_id: int):
+        """标记账号失效（Cookie过期）"""
+        self._dead.add(account_id)
+
+    async def inc_usage(self, session_factory, account_id: int):
+        """增加账号使用次数"""
+        async with session_factory() as db:
+            stmt = sql_update(CBGAccount).where(CBGAccount.id == account_id).values(
+                usage_count=CBGAccount.usage_count + 1,
+                last_checked_at=datetime.utcnow(),
+            )
+            await db.execute(stmt)
+            await db.commit()
+
+    async def mark_expired(self, session_factory, account_id: int):
+        """标记账号为过期"""
+        async with session_factory() as db:
+            stmt = sql_update(CBGAccount).where(CBGAccount.id == account_id).values(
+                status="expired",
+                last_checked_at=datetime.utcnow(),
+                last_error="Cookie已过期",
+            )
+            await db.execute(stmt)
+            await db.commit()
+
+    @property
+    def is_available(self) -> bool:
+        return len(self._accounts) > 0 and len(self._dead) < len(self._accounts)
+
+    @property
+    def total_count(self) -> int:
+        return len(self._accounts)
+
+    @property
+    def alive_count(self) -> int:
+        return len(self._accounts) - len(self._dead)
+
+    @property
+    def dead_count(self) -> int:
+        return len(self._dead)
+
+
 class RealCBGFetcher:
     """藏宝阁真实数据采集器
 
-    使用 recommend.py 接口获取数据。
-    需要提供有效的 CBG Cookie（从浏览器登录后获取）。
-    未配置 Cookie 时自动降级为模拟数据。
+    使用 recommend.py 接口获取数据，支持多账号Cookie轮换。
+    从数据库加载活跃账号，随机分配Cookie给每个请求。
+    无活跃账号时自动降级为模拟数据。
     """
 
     def __init__(self, session_factory):
@@ -57,21 +135,20 @@ class RealCBGFetcher:
         self._rate_limit_tracker: Dict[str, float] = {}
         self._server_cache: Optional[Dict[int, Dict]] = None
         self._http_client: Optional[httpx.AsyncClient] = None
+        self._rotator = AccountRotator()
         self._is_authenticated: Optional[bool] = None
 
-    async def _get_client(self) -> httpx.AsyncClient:
-        """获取或创建HTTP客户端"""
-        if self._http_client is None:
-            headers = dict(DEFAULT_HEADERS)
-            if settings.cbg_cookie:
-                headers["Cookie"] = settings.cbg_cookie
+    async def _get_client(self, cookie: Optional[str] = None) -> httpx.AsyncClient:
+        """获取或创建HTTP客户端（不缓存Cookie，每次请求独立）"""
+        headers = dict(DEFAULT_HEADERS)
+        if cookie:
+            headers["Cookie"] = cookie
 
-            self._http_client = httpx.AsyncClient(
-                timeout=httpx.Timeout(settings.request_timeout),
-                headers=headers,
-                follow_redirects=True,
-            )
-        return self._http_client
+        return httpx.AsyncClient(
+            timeout=httpx.Timeout(settings.request_timeout),
+            headers=headers,
+            follow_redirects=True,
+        )
 
     async def close(self):
         """关闭HTTP客户端"""
@@ -80,42 +157,24 @@ class RealCBGFetcher:
             self._http_client = None
 
     async def check_auth(self) -> bool:
-        """检查CBG认证状态"""
+        """检查是否有可用的CBG账号"""
         if self._is_authenticated is not None:
             return self._is_authenticated
 
-        if not settings.cbg_cookie:
-            self._is_authenticated = False
-            return False
-
-        client = await self._get_client()
-        try:
-            resp = await client.get(CBG_RECOMMEND_API, params={
-                "act": "recommd_by_role",
-                "search_type": "overall_search_equip",
-                "server_id": "159",
-                "page": "1",
-                "count": "1",
-                "view_loc": "overall_search",
-            })
-            data = resp.json()
-            # status=0 表示有数据（可能为空列表）, status=2 表示未登录
-            self._is_authenticated = data.get("status") != 2
-            return self._is_authenticated
-        except Exception:
-            self._is_authenticated = False
-            return False
+        count = await self._rotator.load(self.session_factory)
+        self._is_authenticated = self._rotator.is_available
+        return self._is_authenticated
 
     # ═══════════════════════════════════════════════════════════════
     # 服务器列表
     # ═══════════════════════════════════════════════════════════════
 
     async def fetch_server_list(self) -> Dict[int, Dict]:
-        """从CBG JS文件获取服务器列表"""
+        """从CBG JS文件获取服务器列表（无需认证）"""
         if self._server_cache:
             return self._server_cache
 
-        client = await self._get_client()
+        client = await self._get_client()  # 无需Cookie
         try:
             resp = await client.get(CBG_SERVER_LIST_JS)
             resp.raise_for_status()
@@ -156,7 +215,7 @@ class RealCBGFetcher:
     async def fetch_all_servers(self, categories: Optional[List[str]] = None) -> Dict[str, Any]:
         """并发抓取所有服务器的数据
 
-        优先使用真实API（需Cookie），未认证时降级为模拟数据。
+        优先使用真实API（需Cookie），未认证或全部失败时降级为模拟数据。
         """
         if categories is None:
             categories = [c.value for c in ItemCategory]
@@ -165,7 +224,6 @@ class RealCBGFetcher:
         is_authed = await self.check_auth()
 
         if not is_authed:
-            # 降级为模拟数据
             return await self._fetch_mock_data(categories)
 
         # 获取服务器列表
@@ -196,7 +254,19 @@ class RealCBGFetcher:
                 total_new += result.get("new", 0)
                 total_collected += result.get("collected", 0)
 
-        await self._log_collection(total_collected, total_new, len(server_ids), len(errors), is_authed)
+        # 真实API全部失败 → 降级为模拟数据
+        if total_collected == 0 and len(errors) > 0:
+            await self._log_collection(
+                0, 0, len(server_ids), len(errors), True,
+                account_count=self._rotator.total_count,
+            )
+            await self.close()
+            return await self._fetch_mock_data(categories)
+
+        await self._log_collection(
+            total_collected, total_new, len(server_ids), len(errors), is_authed,
+            account_count=self._rotator.total_count,
+        )
         await self.close()
 
         return {
@@ -286,9 +356,7 @@ class RealCBGFetcher:
                     )
 
     async def _fetch_recommend(self, category: str, server_id: int, page: int = 1) -> List[Dict[str, Any]]:
-        """调用 recommend.py API 获取数据"""
-        client = await self._get_client()
-
+        """调用 recommend.py API 获取数据（使用账号轮换）"""
         search_type = CATEGORY_SEARCH_TYPE.get(category, "overall_search_equip")
         params = {
             "act": "recommd_by_role",
@@ -299,30 +367,52 @@ class RealCBGFetcher:
             "view_loc": "overall_search",
         }
 
-        try:
-            resp = await client.get(CBG_RECOMMEND_API, params=params)
-            resp.raise_for_status()
+        # 尝试多个账号
+        max_retries = min(settings.max_retries, self._rotator.alive_count)
+        last_error = None
 
-            data = resp.json()
+        for attempt in range(max_retries):
+            account = self._rotator.pick()
+            if not account:
+                raise DataCollectionError("无可用账号", server=str(server_id))
 
-            # 检查状态
-            if data.get("status") == 2:
-                # 未登录
-                raise DataCollectionError("CBG登录过期，请更新Cookie", server=str(server_id))
+            client = await self._get_client(cookie=account["cookie"])
+            try:
+                resp = await client.get(CBG_RECOMMEND_API, params=params)
+                resp.raise_for_status()
 
-            if data.get("status") != 0 and data.get("status") != 1:
-                return []
+                data = resp.json()
 
-            # 提取物品列表
-            items = data.get("equip_list", [])
-            return items
+                if data.get("status") == 2:
+                    # Cookie过期，标记此账号失效，换下一个
+                    self._rotator.mark_dead(account["id"])
+                    await self._rotator.mark_expired(self.session_factory, account["id"])
+                    last_error = f"账号 '{account['name']}' Cookie已过期"
+                    continue
 
-        except httpx.HTTPStatusError as e:
-            if e.response.status_code == 429:
-                raise RateLimitError(f"CBG API限流 (server_id={server_id})")
-            raise DataCollectionError(f"HTTP {e.response.status_code}", server=str(server_id))
-        except json.JSONDecodeError:
-            return []
+                # 成功，记录使用次数
+                await self._rotator.inc_usage(self.session_factory, account["id"])
+
+                if data.get("status") != 0 and data.get("status") != 1:
+                    return []
+
+                items = data.get("equip_list", [])
+                return items
+
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code == 429:
+                    raise RateLimitError(f"CBG API限流 (server_id={server_id})")
+                last_error = f"HTTP {e.response.status_code}"
+                continue
+            except (json.JSONDecodeError, httpx.RequestError):
+                last_error = "请求失败"
+                continue
+            finally:
+                await client.aclose()
+
+        raise DataCollectionError(
+            f"所有账号尝试失败: {last_error}", server=str(server_id)
+        )
 
     # ═══════════════════════════════════════════════════════════════
     # 数据解析与入库
@@ -530,21 +620,27 @@ class RealCBGFetcher:
                 await asyncio.sleep(2.0 - elapsed)
         self._rate_limit_tracker[server] = time.time()
 
-    async def _log_collection(self, total_collected: int, total_new: int, server_count: int, error_count: int, is_real: bool):
+    async def _log_collection(self, total_collected: int, total_new: int, server_count: int, error_count: int, is_real: bool, account_count: int = 0):
         """记录采集日志"""
         async with self.session_factory() as db:
             data_source = "真实数据" if is_real else "模拟数据"
+            msg = f"数据采集完成[{data_source}]: {server_count}个服务器, 采集{total_collected}条, 新增{total_new}条"
+            detail = {
+                "total_collected": total_collected,
+                "total_new": total_new,
+                "server_count": server_count,
+                "error_count": error_count,
+                "is_real_data": is_real,
+            }
+            if account_count > 0:
+                msg += f", 使用{account_count}个账号"
+                detail["account_count"] = account_count
+
             log = SystemLog(
                 level="INFO" if error_count == 0 else "WARNING",
                 module="DataCollector",
-                message=f"数据采集完成[{data_source}]: {server_count}个服务器, 采集{total_collected}条, 新增{total_new}条",
-                detail={
-                    "total_collected": total_collected,
-                    "total_new": total_new,
-                    "server_count": server_count,
-                    "error_count": error_count,
-                    "is_real_data": is_real,
-                },
+                message=msg,
+                detail=detail,
             )
             db.add(log)
             await db.commit()

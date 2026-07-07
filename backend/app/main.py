@@ -8,7 +8,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from app.config import settings
 from app.database import init_db, async_session
-from app.api import items, bargains, lotteries, stats, ws
+from app.api import items, bargains, lotteries, stats, ws, logs, config, export, transactions
 from app.decision_engine import TaskScheduler
 
 
@@ -84,6 +84,10 @@ app.include_router(bargains.router)
 app.include_router(lotteries.router)
 app.include_router(stats.router)
 app.include_router(ws.router)
+app.include_router(logs.router)
+app.include_router(config.router)
+app.include_router(export.router)
+app.include_router(transactions.router)
 
 
 @app.get("/")
@@ -99,6 +103,8 @@ async def root():
             "bargains": "/api/bargains/",
             "lotteries": "/api/lotteries/",
             "stats": "/api/stats/",
+            "logs": "/api/logs/",
+            "config": "/api/config/",
             "websocket": "/ws/{channel}",
         },
     }

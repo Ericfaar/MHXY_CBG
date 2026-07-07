@@ -32,9 +32,21 @@
             <el-icon><Tickets /></el-icon>
             <span>抽签管理</span>
           </el-menu-item>
+          <el-menu-item index="/transactions">
+            <el-icon><SoldOut /></el-icon>
+            <span>交易记录</span>
+          </el-menu-item>
           <el-menu-item index="/statistics">
             <el-icon><DataAnalysis /></el-icon>
             <span>统计分析</span>
+          </el-menu-item>
+          <el-menu-item index="/logs">
+            <el-icon><Notebook /></el-icon>
+            <span>系统日志</span>
+          </el-menu-item>
+          <el-menu-item index="/config">
+            <el-icon><Setting /></el-icon>
+            <span>系统配置</span>
           </el-menu-item>
         </el-menu>
       </el-aside>

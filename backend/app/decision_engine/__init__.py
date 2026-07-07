@@ -313,10 +313,26 @@ class TaskScheduler:
         self.db_session_factory = db_session_factory
 
     async def run_collection(self) -> Dict[str, Any]:
-        """执行数据采集任务"""
-        from app.collector import CBGFetcher
-        fetcher = CBGFetcher(self.db_session_factory)
-        return await fetcher.fetch_all_servers()
+        """执行数据采集任务（真实API优先，失败降级为模拟数据）"""
+        from app.collector.real_fetcher import RealCBGFetcher
+        from app.models import SystemLog
+        from datetime import datetime
+
+        try:
+            fetcher = RealCBGFetcher(self.db_session_factory)
+            result = await fetcher.fetch_all_servers()
+            return result
+        except Exception as e:
+            # 真实API/模拟数据都失败，记录错误
+            async with self.db_session_factory() as db:
+                log = SystemLog(
+                    level="ERROR",
+                    module="DataCollector",
+                    message=f"数据采集完全失败: {str(e)[:200]}",
+                )
+                db.add(log)
+                await db.commit()
+            return {"error": str(e), "total_servers": 0, "total_collected": 0, "total_new": 0}
 
     async def run_valuation(self) -> Dict[str, Any]:
         """执行AI估价任务"""

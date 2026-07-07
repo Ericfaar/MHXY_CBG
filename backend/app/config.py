@@ -16,10 +16,13 @@ class Settings(BaseSettings):
 
     # 藏宝阁采集配置
     cbg_base_url: str = "https://cbg-xyq.res.netease.com"
+    cbg_cookie: str = ""  # CBG登录Cookie，从浏览器获取
+    cbg_use_real_api: bool = True  # 是否使用真实API（需要Cookie）
     collect_interval_minutes: int = 5
     concurrent_servers: int = 10
     request_timeout: int = 30
     max_retries: int = 3
+    collect_servers_per_category: int = 50  # 每个分类采集的服务器数量
 
     # 梦幻西游服务器列表（主要服务器）
     game_servers: List[str] = [

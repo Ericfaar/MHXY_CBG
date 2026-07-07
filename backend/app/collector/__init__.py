@@ -1,6 +1,10 @@
 """
 数据采集核心模块：多服务器并发抓取与数据去重
+支持真实API采集 + 模拟数据降级
 """
+# 导出真实采集器（优先使用）
+from app.collector.real_fetcher import RealCBGFetcher, MockDataFallback  # noqa: F401
+
 import asyncio
 import hashlib
 import random

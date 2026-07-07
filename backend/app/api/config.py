@@ -13,10 +13,13 @@ router = APIRouter(prefix="/api/config", tags=["配置管理"])
 class ConfigResponse(BaseModel):
     """系统配置项"""
     # 采集配置
+    cbg_cookie: str = ""
+    cbg_use_real_api: bool = True
     collect_interval_minutes: int
     concurrent_servers: int
     request_timeout: int
     max_retries: int
+    collect_servers_per_category: int
     # AI估价配置
     ai_price_diff_threshold: float
     ai_history_days: int
@@ -42,10 +45,13 @@ class ConfigResponse(BaseModel):
 
 class ConfigUpdateRequest(BaseModel):
     """可更新的配置项"""
+    cbg_cookie: Optional[str] = None
+    cbg_use_real_api: Optional[bool] = None
     collect_interval_minutes: Optional[int] = None
     concurrent_servers: Optional[int] = None
     request_timeout: Optional[int] = None
     max_retries: Optional[int] = None
+    collect_servers_per_category: Optional[int] = None
     ai_price_diff_threshold: Optional[float] = None
     ai_history_days: Optional[int] = None
     bargain_max_rounds: Optional[int] = None
@@ -68,10 +74,13 @@ class ConfigUpdateRequest(BaseModel):
 async def get_config():
     """获取当前系统配置"""
     return ConfigResponse(
+        cbg_cookie="***" if settings.cbg_cookie else "",
+        cbg_use_real_api=settings.cbg_use_real_api,
         collect_interval_minutes=settings.collect_interval_minutes,
         concurrent_servers=settings.concurrent_servers,
         request_timeout=settings.request_timeout,
         max_retries=settings.max_retries,
+        collect_servers_per_category=settings.collect_servers_per_category,
         ai_price_diff_threshold=settings.ai_price_diff_threshold,
         ai_history_days=settings.ai_history_days,
         ai_model_update_interval_hours=settings.ai_model_update_interval_hours,
@@ -112,3 +121,24 @@ async def get_server_list():
 async def get_rarity_scores():
     """获取稀有度评分配置"""
     return {"rarity_scores": settings.rarity_scores}
+
+
+class AuthConfigRequest(BaseModel):
+    """CBG认证配置"""
+    cookie: str
+
+@router.post("/auth")
+async def set_cbg_auth(req: AuthConfigRequest):
+    """设置CBG Cookie"""
+    settings.cbg_cookie = req.cookie
+    return {"message": "CBG Cookie已设置", "length": len(req.cookie)}
+
+@router.get("/auth")
+async def get_cbg_auth_status():
+    """获取CBG认证状态"""
+    has_cookie = bool(settings.cbg_cookie)
+    return {
+        "has_cookie": has_cookie,
+        "use_real_api": settings.cbg_use_real_api,
+        "cookie_length": len(settings.cbg_cookie) if has_cookie else 0,
+    }
